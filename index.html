@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>เพื่อนช่างฟังเพลินๆ - TV & AM/FM Radio</title>
+<script src="https://jsdelivr.net"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Tahoma', sans-serif; }
+  body { background: #1e1e1e; color: #fff; display: flex; height: 100vh; overflow: hidden; }
+  #sidebar { width: 320px; background: #252526; display: flex; flex-direction: column; border-right: 1px solid #333; transition: 0.3s; }
+  #sidebar.hidden { width: 0; overflow: hidden; border: none; }
+  .header { padding: 12px; text-align: center; font-size: 16px; font-weight: bold; background: #1b1b1c; }
+  .tabs { display: flex; gap: 4px; padding: 8px; }
+  .tab { flex: 1; padding: 6px; background: #3c3c3c; border: none; color: #fff; border-radius: 4px; cursor: pointer; font-weight: bold; font-size: 12px; }
+  .tab.active { background: #007acc; }
+  .search-box { padding: 0 8px 8px; }
+  .search-box input { width: 100%; padding: 7px 10px; background: #3c3c3c; border: none; color: #fff; border-radius: 4px; outline: none; }
+  #list { flex: 1; overflow-y: auto; padding: 0 8px 8px; }
+  .item { padding: 9px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; border-bottom: 1px solid #2f2f32; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item:hover { background: #37373d; }
+  .item.playing { background: #007acc; font-weight: bold; }
+  #main { flex: 1; display: flex; flex-direction: column; background: #000; position: relative; }
+  #screen { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #marquee { position: absolute; font-size: 26px; font-weight: bold; text-align: center; pointer-events: none; display: none; text-shadow: 0 0 10px rgba(0,255,204,0.6); }
+  .controls { height: 48px; background: #1e1e1e; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-top: 1px solid #333; gap: 8px; }
+  .btn { background: #3e3e42; color: #fff; border: none; padding: 6px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; font-weight: bold; white-space: nowrap; }
+  .btn-stop { background: #c42b1c; }
+  #status { font-size: 12px; color: #4ec9b0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  @media (max-width: 768px) {
+    body { flex-direction: column; }
+    #sidebar { width: 100%; height: 45vh; border-right: none; border-bottom: 1px solid #333; }
+    #sidebar.hidden { height: 0; width: 100%; }
+    #marquee { font-size: 18px; }
+  }
+</style>
+</head>
+<body>
+<div id="sidebar">
+  <div class="header">📺 เพื่อนช่างฟังเพลินๆ 📻</div>
+  <div class="tabs">
+    <button class="tab active" onclick="setCat('ALL', this)">ทั้งหมด</button>
+    <button class="tab" onclick="setCat('TV', this)">📺 TV</button>
+    <button class="tab" onclick="setCat('FM', this)">📻 FM</button>
+    <button class="tab" onclick="setCat('AM', this)">🎙️ AM</button>
+  </div>
+  <div class="search-box"><input type="text" id="search" placeholder="🔍 ค้นหาช่องทีวี / คลื่นวิทยุ..." oninput="renderList()"></div>
+  <div id="list">กำลังโหลดรายการ...</div>
+</div>
+<div id="main">
+  <div id="screen" ondblclick="toggleFull()">
+    <video id="player" playsinline controls></video>
+    <div id="marquee">🎵 เพื่อนช่างฟังเพลินๆ 🎵</div>
+  </div>
+  <div class="controls">
+    <button class="btn" onclick="toggleSide()" id="btnSide">◀ ซ่อนเมนู</button>
+    <div id="status">พร้อมใช้งาน (เลือกช่องเพื่อเริ่มฟัง)</div>
+    <button class="btn" onclick="toggleFull()">⛶ เต็มจอ</button>
+    <button class="btn btn-stop" onclick="stopPlay()">⏹ หยุด</button>
+  </div>
+</div>
+<script>
+const TV_SOURCES = [
+  "https://" + "akkradet.github.io" + "/IPTV-THAI/FREETV.m3u",
+  "https://" + "iptv-org.github.io" + "/iptv/countries/th.m3u"
+];
+const RADIO_API = "https://" + "de1.api.radio-browser.info" + "/json/stations/bycountrycodeexact/TH?order=clickcount&reverse=true&limit=200";
+
+let channels = [], currentCat = "ALL", currentUrl = "", hls = null;
+let isRadio = false, hue = 0, dx = 2, dy = 1.5, mx = 40, my = 80;
+const video = document.getElementById("player");
+const marquee = document.getElementById("marquee");
+const screen = document.getElementById("screen");
+
+async function loadData() {
+  document.getElementById("status").innerText = "⏳ กำลังอัปเดตรายการ TV, FM และ AM...";
+  let list = [];
+  for (let url of TV_SOURCES) {
+    try {
+      let res = await fetch(url);
+      let text = await res.text();
+      let name = null;
+      text.split("\n").forEach(line => {
+        line = line.trim();
+        if (line.startsWith("#EXTINF")) {
+          let m = line.match(/,(.*)$/);
+          if (m) name = "📺 " + m[1].trim();
+        } else if (line.startsWith("http") && name) {
+          if (!list.some(x => x.name === name)) list.push({ name, url: line, cat: "TV" });
+          name = null;
+        }
+      });
+    } catch (e) {}
+  }
+  try {
+    let res = await fetch(RADIO_API);
+    let data = await res.json();
+    data.forEach(st => {
+      let u = st.url_resolved || st.url;
+      let n = (st.name || "").trim();
+      let tags = (st.tags || "").toLowerCase();
+      if (n && u && st.lastcheckok === 1) {
+        let isAm = /\bam\b|\bkhz\b|891|819|918|1476/.test(n.toLowerCase() + " " + tags);
+        let cat = isAm ? "AM" : "FM";
+        let title = (isAm ? "🎙️ " : "📻 ") + n;
+        if (!list.some(x => x.name === title)) list.push({ name: title, url: u, cat });
+      }
+    });
+  } catch (e) {}
+  channels = list;
+  document.getElementById("status").innerText = `✅ โหลดสำเร็จ ${channels.length} ช่อง (รองรับมือถือ & คอม)`;
+  renderList();
+}
+
+function setCat(cat, btn) {
+  currentCat = cat;
+  document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  renderList();
+}
+
+function renderList() {
+  let q = document.getElementById("search").value.toLowerCase();
+  let box = document.getElementById("list");
+  box.innerHTML = "";
+  channels.filter(c => (currentCat === "ALL" || c.cat === currentCat) && c.name.toLowerCase().includes(q)).forEach(c => {
+    let div = document.createElement("div");
+    div.className = "item" + (c.url === currentUrl ? " playing" : "");
+    div.innerText = c.name;
+    div.onclick = () => playChannel(c);
+    box.appendChild(div);
+  });
+}
+
+function playChannel(c) {
+  currentUrl = c.url;
+  renderList();
+  document.getElementById("status").innerText = "⏳ กำลังเชื่อมต่อ: " + c.name;
+  if (hls) { hls.destroy(); hls = null; }
+  video.pause();
+
+  if (c.cat === "FM" || c.cat === "AM") {
+    isRadio = true;
+    marquee.innerHTML = "🎵 เพื่อนช่างฟังเพลินๆ 🎵<br><span style='font-size:0.75em'>" + c.name.replace(/^[^\s]+\s/, "") + "</span>";
+    marquee.style.display = "block";
+  } else {
+    isRadio = false;
+    marquee.style.display = "none";
+  }
+
+  if (c.url.includes(".m3u8") && Hls.isSupported()) {
+    hls = new Hls();
+    hls.loadSource(c.url);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, () => video.play().catch(()=>{}));
+    hls.on(Hls.Events.ERROR, (e, d) => { if (d.fatal) document.getElementById("status").innerText = "❌ ช่องนี้เบราว์เซอร์ไม่รองรับ ลองเลือกช่องอื่น"; });
+  } else {
+    video.src = c.url;
+    video.play().catch(() => { document.getElementById("status").innerText = "❌ ช่องนี้เบราว์เซอร์บล็อก ลองเปิดผ่านแอป Windows (.exe)"; });
+  }
+  video.onplaying = () => document.getElementById("status").innerText = "▶️ กำลังเล่น: " + c.name;
+}
+
+function stopPlay() {
+  if (hls) { hls.destroy(); hls = null; }
+  video.pause(); video.removeAttribute("src"); video.load();
+  isRadio = false; marquee.style.display = "none"; currentUrl = "";
+  renderList();
+  document.getElementById("status").innerText = "⏹ หยุดเล่นแล้ว";
+}
+
+function toggleSide() {
+  let sb = document.getElementById("sidebar");
+  sb.classList.toggle("hidden");
+  document.getElementById("btnSide").innerText = sb.classList.contains("hidden") ? "▶ แสดงเมนู" : "◀ ซ่อนเมนู";
+}
+
+function toggleFull() {
+  if (!document.fullscreenElement) document.getElementById("main").requestFullscreen().catch(()=>{});
+  else document.exitFullscreen();
+}
+
+setInterval(() => {
+  if (!isRadio) return;
+  hue = (hue + 2) % 360;
+  marquee.style.color = `hsl(${hue}, 95%, 60%)`;
+  let w = screen.clientWidth, h = screen.clientHeight;
+  let lw = marquee.offsetWidth, lh = marquee.offsetHeight;
+  if (w > 50 && h > 50) {
+    mx += dx; my += dy;
+    if (mx <= 5 || mx + lw >= w - 5) { dx = -dx; mx = Math.max(5, Math.min(mx, w - lw - 5)); }
+    if (my <= 5 || my + lh >= h - 5) { dy = -dy; my = Math.max(5, Math.min(my, h - lh - 5)); }
+    marquee.style.left = mx + "px"; marquee.style.top = my + "px";
+  }
+}, 25);
+
+loadData();
+</script>
+</body>
+</html>
